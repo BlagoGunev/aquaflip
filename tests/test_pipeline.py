@@ -1,0 +1,61 @@
+import json
+
+import numpy as np
+import pytest
+
+from aquaflip.app import App
+from aquaflip.config import SimConfig
+from aquaflip.scenes import make_scene
+from aquaflip.state import FluidState
+
+
+def headless(dim, **kw):
+    return SimConfig(dim=dim, res=16, visualizer="none", frames=3, **kw)
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_scene_inside_tank(dim):
+    cfg = headless(dim)
+    pos = make_scene(cfg)
+    assert pos.ndim == 2 and pos.shape[1] == dim
+    assert len(pos) % cfg.ppc == 0
+    # the outer cell layer is left free for the walls
+    assert pos.min() >= cfg.dx and pos.max() <= 1 - cfg.dx
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_state_shapes(dim):
+    cfg = headless(dim)
+    state = FluidState(cfg, num_particles=10)
+    assert state.x.shape == (10,) and state.x.n == dim
+    assert state.pressure.shape == cfg.grid_shape
+    assert len(state.vel) == dim
+    for d, f in enumerate(state.vel):
+        expected = tuple(17 if a == d else 16 for a in range(dim))
+        assert f.shape == expected
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_dummy_step_leaves_particles_unchanged(dim):
+    app = App.from_config(headless(dim))
+    x0, v0 = app.state.positions(), app.state.velocities()
+    assert app.run() == 3
+    np.testing.assert_array_equal(app.state.positions(), x0)
+    np.testing.assert_array_equal(app.state.velocities(), v0)
+
+
+def test_npz_export(tmp_path):
+    cfg = headless(2, exporter="npz", output_dir=tmp_path)
+    app = App.from_config(cfg)
+    app.run()
+    files = sorted(tmp_path.glob("frame_*.npz"))
+    assert len(files) == 4  # initial condition + 3 frames
+    data = np.load(files[-1])
+    assert data["x"].shape == (app.state.num_particles, 2)
+    assert json.loads((tmp_path / "meta.json").read_text())["dim"] == 2
+
+
+def test_blender_not_implemented():
+    cfg = SimConfig(dim=3, res=16, visualizer="blender", frames=1)
+    with pytest.raises(NotImplementedError):
+        App.from_config(cfg)

@@ -1,0 +1,48 @@
+# AquaFLIP
+
+Hybrid FLIP/PIC simulation of water in an aquarium, in Python with [Taichi](https://www.taichi-lang.org/)
+(GPU via Metal on macOS, CUDA on NVIDIA, otherwise Vulkan or CPU). Runs in 2D or 3D.
+
+## Setup
+
+Needs [uv](https://docs.astral.sh/uv/). Python 3.12 and `taichi==1.7.4` are pinned (Taichi has no
+newer build).
+
+```bash
+uv sync                      # core: taichi, numpy (+ pytest, ruff)
+uv sync --extra debug        # + polyscope for grid-field debugging
+uv sync --extra surface      # + pysplashsurf for surface meshes
+uv sync --extra verify       # + pySPlisHSPlasH (Mac wheel needs macOS 26+)
+```
+
+## Run
+
+```bash
+uv run aquaflip --dim 2                              # 2D, live GGUI window
+uv run aquaflip --dim 3 --res 64                     # 3D (right-drag to orbit, WASDQE to move)
+uv run aquaflip --dim 3 --no-gui --frames 200 --export npz --output-dir output/run1
+uv run aquaflip --help                               # all options
+```
+
+All options are fixed at startup; 2D/3D cannot change during a run.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `config.py` | `SimConfig` + CLI flags: every run-time selector |
+| `app.py` | `App`: owns state + components, runs the main loop |
+| `state.py` | `FluidState`: particle fields and the staggered MAC grid, sized by `dim` |
+| `scenes.py` | initial conditions (`dam_break`) |
+| `sim/flip.py` | `FlipSolver`: one method per FLIP stage (P2G, forces, pressure, G2P, advect) |
+| `viz/` | `TaichiVisualizer` (GGUI), `BlenderVisualizer` (stub), `NullVisualizer` |
+| `export/` | `NpzExporter` (per-frame `x`, `v`), `NullExporter` |
+
+Kernels are written once for both dimensions (`ti.grouped`, `ti.static(range(dim))`).
+
+## Tests
+
+```bash
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```

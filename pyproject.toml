@@ -1,0 +1,53 @@
+[project]
+name = "aquaflip"
+version = "0.1.0"
+description = "Hybrid FLIP/PIC fluid simulation of an aquarium, accelerated with Taichi"
+readme = "README.md"
+authors = [
+    { name = "Blago Gunev", email = "38541383+BlagoGunev@users.noreply.github.com" }
+]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=2.5.4",
+    "taichi==1.7.4",
+]
+
+[project.scripts]
+aquaflip = "aquaflip.__main__:main"
+
+[project.optional-dependencies]
+debug = [
+    "polyscope==2.6.1",
+]
+surface = [
+    "pysplashsurf==0.14.1.0",
+]
+verify = [
+    "pysplishsplash==2.19.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.15,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.5",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E741"]  # `I` is the usual Taichi name for a grouped grid index
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    # both come from inside taichi 1.7.4 at import time
+    "ignore:invalid escape sequence:SyntaxWarning",
+    "ignore:.locale.getdefaultlocale.:DeprecationWarning",
+]
