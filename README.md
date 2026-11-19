@@ -21,6 +21,7 @@ uv sync --extra verify       # + pySPlisHSPlasH (Mac wheel needs macOS 26+)
 uv run aquaflip --dim 2                              # 2D, live GGUI window
 uv run aquaflip --dim 3 --res 64                     # 3D (right-drag to orbit, WASDQE to move)
 uv run aquaflip --dim 3 --no-gui --frames 200 --export npz --output-dir output/run1
+uv run aquaflip --dim 3 --viz blender --frames 200 --output-dir output/run1   # PLY per frame for Blender
 uv run aquaflip --help                               # all options
 ```
 
@@ -35,7 +36,7 @@ All options are fixed at startup; 2D/3D cannot change during a run.
 | `state.py` | `FluidState`: particle fields and the staggered MAC grid, sized by `dim` |
 | `scenes.py` | initial conditions (`dam_break`) |
 | `sim/flip.py` | `FlipSolver`: one method per FLIP stage (P2G, forces, pressure, G2P, advect) |
-| `viz/` | `TaichiVisualizer` (GGUI), `BlenderVisualizer` (stub), `NullVisualizer` |
+| `viz/` | `TaichiVisualizer` (GGUI), `BlenderVisualizer` (per-frame PLY in `<output-dir>/blender/`), `NullVisualizer` |
 | `export/` | `NpzExporter` (per-frame `x`, `v`), `NullExporter` |
 
 Kernels are written once for both dimensions (`ti.grouped`, `ti.static(range(dim))`).

@@ -7,6 +7,7 @@ from aquaflip.app import App
 from aquaflip.config import SimConfig
 from aquaflip.scenes import make_scene
 from aquaflip.state import FluidState
+from aquaflip.viz.blender import to_blender_axes
 
 
 def headless(dim, **kw):
@@ -55,7 +56,23 @@ def test_npz_export(tmp_path):
     assert json.loads((tmp_path / "meta.json").read_text())["dim"] == 2
 
 
-def test_blender_not_implemented():
-    cfg = SimConfig(dim=3, res=16, visualizer="blender", frames=1)
-    with pytest.raises(NotImplementedError):
-        App.from_config(cfg)
+@pytest.mark.parametrize("dim", [2, 3])
+def test_blender_writes_ply(dim, tmp_path):
+    cfg = SimConfig(dim=dim, res=16, visualizer="blender", frames=3, output_dir=tmp_path)
+    app = App.from_config(cfg)
+    app.run()
+
+    files = sorted((tmp_path / "blender").glob("frame_*.ply"))
+    assert len(files) == 4  # initial condition + 3 frames
+
+    header, body = files[-1].read_bytes().split(b"end_header\n", 1)
+    n = app.state.num_particles
+    assert f"element vertex {n}\n".encode() in header
+
+    points = np.frombuffer(body, "<f4").reshape(-1, 3)
+    sim = app.state.positions()
+    np.testing.assert_array_equal(points, to_blender_axes(sim))
+    # Blender's up axis (Z) is the sim's up axis (y)
+    np.testing.assert_array_equal(points[:, 2], sim[:, 1])
+    if dim == 2:
+        assert np.all(points[:, 1] == 0)  # 2D lies flat on Y = 0
