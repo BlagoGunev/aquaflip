@@ -42,7 +42,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
-ignore = ["E741"]  # `I` is the usual Taichi name for a grouped grid index
+ignore = ["E741", "E501"]  # `I` is the usual Taichi name for a grouped grid index/ comments are fine if longer
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
