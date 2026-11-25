@@ -71,18 +71,60 @@ class FlipSolver:
     def particles_to_grid(self, state: FluidState) -> None:
         """P2G: for each axis d, splat v_p[d] with (bi)linear weights onto the faces normal to
         d, accumulating into ``vel[d]`` and ``weight[d]``, then divide by the weights."""
+        # for each particle, find the nearby faces
+        # add vel * w to each face, where vel = velocity of particle, w = delta_x / dx
+        # add w to each weight factor 
+        # for each face factor, ff = ff / wf, where ff = face factor (vel[d]), wf = weight factor (weight[d])
+        self._particles_to_grid_kernel()
+
+    @ti.kernel
+    def _particles_to_grid_kernel(self):
+        for I in range(self.state.num_particles):
+            for d in ti.static(range(self.dim)):
+                faces_idx, diffs = self._face_stencil(self.state.x[I], d)
+                for f in ti.static(ti.grouped(ti.ndrange(*([2] * self.dim)))):
+                    w = self._stencil_weight(diffs, f)
+                    face_idx = faces_idx + f
+                    self.state.vel[d][face_idx] += w * self.state.v[I][d]
+                    self.state.weight[d][face_idx] += w
+        for d in ti.static(range(self.dim)):
+            for I in ti.grouped(self.state.vel[d]):
+                if self.state.weight[d][I] > 0:
+                    self.state.vel[d][I] /= self.state.weight[d][I]
 
     def save_grid_velocities(self, state: FluidState) -> None:
         """Copy ``vel`` into ``vel_old`` so G2P can form the FLIP delta (vel - vel_old)."""
+        self._save_grid_velocities_kernel()
+
+    @ti.kernel
+    def _save_grid_velocities_kernel(self):
+        for d in ti.static(range(self.dim)):
+            for I in ti.grouped(self.state.vel[d]):
+                self.state.vel_old[d][I] = self.state.vel[d][I]
 
     def grid_to_particles(self, state: FluidState) -> None:
         """G2P: interpolate the new face velocities to the particles and blend
         v_p = flip_ratio * (v_p + interp(vel - vel_old)) + (1 - flip_ratio) * interp(vel)."""
+        self._grid_to_particles_kernel()
+
+    @ti.kernel
+    def _grid_to_particles_kernel(self):
+        for I in range(self.state.num_particles):
+            self.state.v[I] = (
+                self.flip_ratio * (self.state.v[I] + self._flip_velocity_interp(I)) +
+                (1 - self.flip_ratio) * self._pic_velocity_interp(I)
+            )
 
     # --- Forces and boundaries ----------------------------------------------------------
 
     def apply_forces(self, state: FluidState, dt: float) -> None:
         """Add gravity (dt * g) to the vertical face velocities. The filter jet goes here later."""
+        self._apply_gravity_kernel(dt)
+
+    @ti.kernel
+    def _apply_gravity_kernel(self, dt: float):
+        for I in ti.grouped(self.state.vel[1]):
+            self.state.vel[1][I] += dt * self.gravity
 
     @ti.func
     def is_solid(self, I):
@@ -253,3 +295,75 @@ class FlipSolver:
 
     def advect_particles(self, state: FluidState, dt: float) -> None:
         """Move particles through the grid velocity (RK2), then push them out of solids."""
+        self._advect_particles_kernel(dt)
+
+    @ti.kernel
+    def _advect_particles_kernel(self, dt: float):
+        dx = self.state.dx
+        lo = dx * 1.001                          # clipping coordinates for the 1^3 cube
+        hi = (self.state.res - 1) * dx * 0.999   # change when the clipping box is different
+        for I in range(self.state.num_particles):
+            x = self.state.x[I] + self.state.v[I] * dt
+            for d in ti.static(range(self.dim)):
+                if x[d] < lo:
+                    x[d] = lo
+                    if self.state.v[I][d] < 0:    # stop moving into the wall
+                        self.state.v[I][d] = 0.0
+                elif x[d] > hi:
+                    x[d] = hi
+                    if self.state.v[I][d] > 0:
+                        self.state.v[I][d] = 0.0
+            self.state.x[I] = x
+
+    # --- Interpolation functions --------------------------------------------------------
+
+    @ti.func
+    def _pic_velocity_change(self, d: ti.template(), idx) -> ti.f32:
+        return self.state.vel[d][idx]
+
+    @ti.func
+    def _flip_velocity_change(self, d: ti.template(), idx) -> ti.f32:
+        return self.state.vel[d][idx] - self.state.vel_old[d][idx]
+
+    @ti.func
+    def _flip_velocity_interp(self, particle_idx: int):
+        return self._velocity_interp(particle_idx, self._flip_velocity_change)
+
+    @ti.func
+    def _pic_velocity_interp(self, particle_idx: int):
+        return self._velocity_interp(particle_idx, self._pic_velocity_change)
+
+    @ti.func
+    def _velocity_interp(self, particle_idx: int, velocity_func: ti.template()):
+        vel = ti.Vector.zero(ti.f32, self.dim)
+        weight = vel
+        ans = vel
+        for d in ti.static(range(self.dim)):
+            faces_idx, diffs = self._face_stencil(self.state.x[particle_idx], d)
+            for f in ti.static(ti.grouped(ti.ndrange(*([2] * self.dim)))):
+                w = self._stencil_weight(diffs, f)
+                face_idx = faces_idx + f
+                vel[d] += w * velocity_func(d, face_idx)
+                weight[d] += w
+            ans[d] = vel[d] / weight[d] if weight[d] > 0 else 0
+        return ans
+
+    @ti.func
+    def _face_stencil(self, pos, d: ti.template()):
+        """Index of the lower corner of the 2^dim faces normal to axis ``d`` around ``pos``,
+        and the position's fractional offset from that corner (each entry in [0, 1)).
+
+        Faces normal to ``d`` sit at whole-number positions along ``d`` and at cell centres
+        (+0.5) along the other axes, so shift by 0.5 on every axis except ``d``."""
+        g = pos * self.state.inv_dx - 0.5
+        g[d] += 0.5
+        base = ti.floor(g, ti.int32)
+        return base, g - base
+
+    @ti.func
+    def _stencil_weight(self, diffs, f: ti.template()):
+        """Bi/trilinear weight of the stencil face at offset ``f`` (each entry 0 or 1)."""
+        w = 1.0
+        for k in ti.static(range(self.dim)):
+            w *= f[k] * diffs[k] + (1 - f[k]) * (1 - diffs[k])
+        return w
