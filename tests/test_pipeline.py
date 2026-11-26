@@ -37,12 +37,24 @@ def test_state_shapes(dim):
 
 
 @pytest.mark.parametrize("dim", [2, 3])
-def test_dummy_step_leaves_particles_unchanged(dim):
-    app = App.from_config(headless(dim))
-    x0, v0 = app.state.positions(), app.state.velocities()
-    assert app.run() == 3
-    np.testing.assert_array_equal(app.state.positions(), x0)
-    np.testing.assert_array_equal(app.state.velocities(), v0)
+def test_dam_break_column_collapses(dim):
+    """After ~0.3 s the upper half of the initial water column should have mostly drained."""
+    frames = 30  # 30 frames * 2 substeps * 0.005 s = 0.3 s
+    app = App.from_config(SimConfig(dim=dim, res=16, visualizer="none", frames=frames))
+    x0 = app.state.positions()
+    lo, hi = x0.min(axis=0), x0.max(axis=0)
+    mid = 0.5 * (lo[1] + hi[1])
+
+    def upper_half_count(x):
+        in_block = np.all((x >= lo) & (x <= hi), axis=1)
+        return np.count_nonzero(in_block & (x[:, 1] > mid))
+
+    n0 = upper_half_count(x0)
+    assert app.run() == frames
+    x = app.state.positions()
+    assert np.isfinite(x).all()
+    # relative density in the upper half of the initial block (about 0.3 observed at 16^dim)
+    assert upper_half_count(x) / n0 < 0.5
 
 
 def test_npz_export(tmp_path):
