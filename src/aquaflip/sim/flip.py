@@ -36,6 +36,13 @@ class FlipSolver:
         self.dim = cfg.dim
         self.flip_ratio = cfg.flip_ratio
         self.gravity = cfg.gravity
+        # filter jet settings, see SimConfig
+        self.jet_accel = cfg.jet_accel
+        self.jet_max_speed = cfg.jet_max_speed
+        self.jet_height = cfg.jet_height
+        self.jet_radius = cfg.jet_radius
+        self.jet_length = cfg.jet_length
+
         self.state = state
         # Jacobi writes new guesses here, so neighbours still read the old ones
         self.pressure_new = ti.field(ti.f32, shape=state.grid_shape)
@@ -120,11 +127,55 @@ class FlipSolver:
     def apply_forces(self, state: FluidState, dt: float) -> None:
         """Add gravity (dt * g) to the vertical face velocities. The filter jet goes here later."""
         self._apply_gravity_kernel(dt)
+        if self.jet_accel > 0:  # jet off by default -> dam_break stays 
+            self._apply_jet_kernel(dt)
+
 
     @ti.kernel
     def _apply_gravity_kernel(self, dt: float):
         for I in ti.grouped(self.state.vel[1]):
             self.state.vel[1][I] += dt * self.gravity
+    
+    @ti.kernel
+    def _apply_jet_kernel(self, dt:float):
+        # filter jet: push water in +x inside a small box next to the left wall
+        dx = self.state.dx
+        for I in ti.grouped(self.state.vel[0]): #loop over all x-faces
+            # where this x-face sits in the tank: on the cell boundary along x,
+            # at the cell centre along the other axes
+            #
+            #           cell (i-1, j)      cell (i, j)
+            #         +---------------+---------------+
+            #         |               |               |
+            #         |       .       |       .       |   <- cell centres at (i-0.5)*dx and (i+0.5)*dx
+            #         |               |               |
+            #         +---------------+---------------+
+            #                         ^
+            #                  x-face (i, j)
+            #                  x = i * dx              (on the boundary)
+            #                  y = (j + 0.5) * dx      (halfway up, like the cell centre)
+            #
+            # so: put every axis at the cell centre, then shift x back by half a cell
+            # not handcrafted comment :(
+            pos = (I + 0.5) * dx
+            pos[0] -= 0.5 * dx
+
+            inside = dx <= pos[0] <= dx + self.jet_length # checks if the side of cell is in filter acceleration territory
+            
+            for k in ti.static(range(1, self.dim)):
+                centre = 0.5  # z axis
+                if ti.static(k == 1):
+                    centre = self.jet_height #y axis
+                if abs(pos[k] - centre) > self.jet_radius:
+                    inside = False
+
+            has_water = self.state.weight[0][I] > 0
+            if inside and has_water and self.state.vel[0][I] < self.jet_max_speed:
+                # same as gravity (v += dt * a), but capped so jet cant speed up forever
+                self.state.vel[0][I] = ti.min(
+                    self.state.vel[0][I] + dt * self.jet_accel, self.jet_max_speed
+                )             
+            
 
     @ti.func
     def is_solid(self, I):
@@ -207,7 +258,8 @@ class FlipSolver:
         """Solve the Poisson equation for ``pressure`` on FLUID cells (AIR: p = 0,
         SOLID: Neumann)"""
         # Jacobi: repeat, every round guesses get better
-        for _ in range(100):
+        pressure_iterations = 100
+        for _ in range(pressure_iterations):
             self._jacobi_kernel(dt)  # compute new guesses into pressure_new
             self._copy_pressure_kernel()  # new guesses become the current ones
 
