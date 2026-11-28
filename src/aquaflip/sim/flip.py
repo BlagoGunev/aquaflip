@@ -351,21 +351,33 @@ class FlipSolver:
 
     @ti.kernel
     def _advect_particles_kernel(self, dt: float):
+        # Move with the GRID velocity, not with v[I]. Only the grid velocity came out of the
+        # pressure solve, so only it is divergence-free (as much flows into a cell as out).
+        # v[I] is 95% FLIP: each particle's own history, so neighbours disagree a little and
+        # moving with it squeezes the water together step by step (= lost volume).
+        # v[I] is not touched here: it is what the particle carries into the next P2G.
         dx = self.state.dx
         lo = dx * 1.001                          # clipping coordinates for the 1^3 cube
         hi = (self.state.res - 1) * dx * 0.999   # change when the clipping box is different
         for I in range(self.state.num_particles):
-            x = self.state.x[I] + self.state.v[I] * dt
-            for d in ti.static(range(self.dim)):
-                if x[d] < lo:
-                    x[d] = lo
-                    if self.state.v[I][d] < 0:    # stop moving into the wall
-                        self.state.v[I][d] = 0.0
-                elif x[d] > hi:
-                    x[d] = hi
-                    if self.state.v[I][d] > 0:
-                        self.state.v[I][d] = 0.0
-            self.state.x[I] = x
+            x0 = self.state.x[I]
+            # RK2 (midpoint): half a step to see where the particle is heading, then the
+            # full step with the velocity found there. Follows curved flow better than
+            # one straight Euler step x0 + dt * u(x0).
+            mid = ti.math.clamp(x0 + 0.5 * dt * self._grid_velocity_at(x0), lo, hi)
+            # clamp: safety net only, the grid velocity is already 0 into the walls
+            self.state.x[I] = ti.math.clamp(x0 + dt * self._grid_velocity_at(mid), lo, hi)
+
+    @ti.func
+    def _grid_velocity_at(self, pos):
+        """Grid velocity at any position: per axis d, the (bi/tri)linear mix of the 2^dim
+        faces normal to d around ``pos`` (the same stencil and weights as G2P)."""
+        u = ti.Vector.zero(ti.f32, self.dim)
+        for d in ti.static(range(self.dim)):
+            base, diffs = self._face_stencil(pos, d)
+            for f in ti.static(ti.grouped(ti.ndrange(*([2] * self.dim)))):
+                u[d] += self._stencil_weight(diffs, f) * self.state.vel[d][base + f]
+        return u
 
     # --- Interpolation functions --------------------------------------------------------
 
