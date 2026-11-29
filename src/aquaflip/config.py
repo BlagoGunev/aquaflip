@@ -17,7 +17,7 @@ ARCHS = ("gpu", "cpu", "metal", "cuda", "vulkan")
 SOLVERS = ("flip",)
 VISUALIZERS = ("ggui", "blender", "none")
 EXPORTERS = ("none", "npz")
-SCENES = ("dam_break",)
+SCENES = ("dam_break", "aquarium")
 
 
 @dataclass
@@ -37,8 +37,20 @@ class SimConfig:
     """Solver steps per rendered/exported frame."""
     flip_ratio: float = 0.95
     """FLIP/PIC blend in grid-to-particle: 1.0 is pure FLIP, 0.0 is pure PIC."""
+    density_strength: float = 0.02
+    """Density correction: fraction of a cell's extra (or missing) particles the pressure
+    solve pushes out (or pulls in) per step. Keeps particles from bunching up, which would
+    make the water lose volume. 0 turns it off. The push ends up in the FLIP velocities too,
+    so too much (0.05 at res 64) makes still water churn; 0.01-0.02 keeps it calm."""
     gravity: float = -9.81
     """Acceleration along the vertical axis (axis 1, y up), in m/s^2."""
+
+    # --- Filter jet -----------------------------------------------------------------------
+    jet_accel: float = 0.0  # push of the filter jet in m/s^2, 0 = jet off
+    jet_max_speed: float = 1.0  # stop pushing once the water there is this fast, in m/s
+    jet_height: float = 0.4  # height of the jet centre, in tank units (0 = floor, 1 = top)
+    jet_radius: float = 0.05  # half size of the jet box across the flow (y, and z in 3D)
+    jet_length: float = 0.15  # how far from the left wall the push reaches, in tank units
 
     # --- Components ---------------------------------------------------------------------
     scene: str = "dam_break"
@@ -84,6 +96,7 @@ class SimConfig:
         check(self.dt > 0, "dt must be positive")
         check(self.substeps >= 1, "substeps must be at least 1")
         check(0.0 <= self.flip_ratio <= 1.0, "flip_ratio must be in [0, 1]")
+        check(0.0 <= self.density_strength <= 1.0, "density_strength must be in [0, 1]")
         check(self.frames >= 0, "frames must be >= 0")
         check(self.arch in ARCHS, f"arch must be one of {ARCHS}")
         check(self.scene in SCENES, f"scene must be one of {SCENES}")
@@ -94,6 +107,11 @@ class SimConfig:
             self.visualizer == "ggui" or self.frames > 0,
             "without the GGUI window, set --frames to a positive number so the run ends",
         )
+        check(self.jet_accel >= 0, "jet_accel must be >= 0 (0 turns the jet off)")
+        check(self.jet_max_speed > 0, "jet_max_speed must be positive")
+        check(0.0 < self.jet_height < 1.0, "jet_height must be inside the tank, in (0, 1)")
+        check(self.jet_radius > 0, "jet_radius must be positive")
+        check(self.jet_length > 0, "jet_length must be positive")
 
     def taichi_arch(self):
         return getattr(ti, self.arch)
@@ -118,7 +136,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dt", type=float, default=d.dt)
     p.add_argument("--substeps", type=int, default=d.substeps)
     p.add_argument("--flip-ratio", type=float, default=d.flip_ratio)
+    p.add_argument(
+        "--density-strength",
+        type=float,
+        default=d.density_strength,
+        help="0 = no density correction",
+    )
     p.add_argument("--gravity", type=float, default=d.gravity)
+    p.add_argument("--jet-accel", type=float, default=d.jet_accel, help="0 = no filter jet")
+    p.add_argument("--jet-max-speed", type=float, default=d.jet_max_speed)
+    p.add_argument("--jet-height", type=float, default=d.jet_height)
+    p.add_argument("--jet-radius", type=float, default=d.jet_radius)
+    p.add_argument("--jet-length", type=float, default=d.jet_length)
     p.add_argument("--scene", choices=SCENES, default=d.scene)
     p.add_argument("--solver", choices=SOLVERS, default=d.solver)
     p.add_argument("--viz", dest="visualizer", choices=VISUALIZERS, default=d.visualizer)

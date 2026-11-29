@@ -38,6 +38,7 @@ All options are fixed at startup; 2D/3D cannot change during a run.
 | `sim/flip.py` | `FlipSolver`: one method per FLIP stage (P2G, forces, pressure, G2P, advect) |
 | `viz/` | `TaichiVisualizer` (GGUI), `BlenderVisualizer` (per-frame PLY in `<output-dir>/blender/`), `NullVisualizer` |
 | `export/` | `NpzExporter` (per-frame `x`, `v`), `NullExporter` |
+| `diagnostics.py` | volume checks from particle positions: wet cells, particles per cell, settled level |
 
 Kernels are written once for both dimensions (`ti.grouped`, `ti.static(range(dim))`).
 
