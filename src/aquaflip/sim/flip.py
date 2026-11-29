@@ -8,11 +8,11 @@ One step, in the order from the project plan (Zhu & Bridson 2005; Centeno & Pere
     apply_forces             gravity (later: filter jet)
     mark_cells               fluid / air / solid classification
     enforce_boundaries       zero normal velocity at solid faces
-    compute_divergence
+    compute_divergence       + density correction (pushes over-full cells apart)
     solve_pressure           e.g. ti.linalg.MatrixFreeCG or MGPCG
     apply_pressure_gradient  make the face velocities divergence-free
     grid_to_particles        G2P: v_p = flip_ratio * FLIP + (1 - flip_ratio) * PIC
-    advect_particles         move particles through the grid velocity field
+    advect_particles         move particles through the grid velocity field (RK2)
 
 Each stage is its own method so it can be developed and tested on its own. Stages that are
 not implemented yet are no-ops, so for now ``step`` leaves the particles unchanged.
@@ -42,10 +42,15 @@ class FlipSolver:
         self.jet_height = cfg.jet_height
         self.jet_radius = cfg.jet_radius
         self.jet_length = cfg.jet_length
+        # density correction, see compute_divergence
+        self.density_strength = cfg.density_strength
+        self.ppc = float(cfg.ppc)  # particles per cell at the start = the "right" density
 
         self.state = state
         # Jacobi writes new guesses here, so neighbours still read the old ones
         self.pressure_new = ti.field(ti.f32, shape=state.grid_shape)
+        # particles in each cell, for the density correction
+        self.particle_count = ti.field(ti.f32, shape=state.grid_shape)
 
     def step(self, state: FluidState, dt: float) -> None:
         self.clear_grid(state)
@@ -54,7 +59,7 @@ class FlipSolver:
         self.apply_forces(state, dt)
         self.mark_cells(state)
         self.enforce_boundaries(state)
-        self.compute_divergence(state)
+        self.compute_divergence(state, dt)
         self.solve_pressure(state, dt)
         self.apply_pressure_gradient(state, dt)
         self.grid_to_particles(state)
@@ -234,9 +239,13 @@ class FlipSolver:
 
     # --- Pressure projection ------------------------------------------------------------
 
-    def compute_divergence(self, state: FluidState) -> None:
-        """divergence[I] = sum_d (vel[d][I + e_d] - vel[d][I]) / dx for FLUID cells."""
+    def compute_divergence(self, state: FluidState, dt: float) -> None:
+        """divergence[I] = sum_d (vel[d][I + e_d] - vel[d][I]) / dx for FLUID cells, minus a
+        density correction for cells with too many (or too few) particles."""
         self._compute_divergence_kernel()
+        if self.density_strength > 0:
+            self._count_particles_kernel()
+            self._density_correction_kernel(dt)
 
     @ti.kernel
     def _compute_divergence_kernel(self):
@@ -253,6 +262,51 @@ class FlipSolver:
                 div *= self.state.inv_dx
                 # pressure solver needs to make this val into 0
             self.state.divergence[cell] = div
+
+    @ti.kernel
+    def _count_particles_kernel(self):
+        for cell in ti.grouped(self.particle_count):
+            self.particle_count[cell] = 0.0
+        for p in self.state.x:
+            # smooth count: each particle spreads a weight of 1 over the 2^dim nearest cell
+            # centres, with the same linear weights as P2G (cell centres sit at +0.5)
+            g = self.state.x[p] * self.state.inv_dx - 0.5
+            base = ti.floor(g, ti.i32)
+            diffs = g - base
+            for f in ti.static(ti.grouped(ti.ndrange(*([2] * self.dim)))):
+                # += on a field is atomic in Taichi
+                self.particle_count[base + f] += self._stencil_weight(diffs, f)
+
+    @ti.kernel
+    def _density_correction_kernel(self, dt: float):
+        # Even with divergence-free grid velocities the particles slowly bunch together: the
+        # grid only sees whole cells, not how particles sit inside them. Known PIC/FLIP issue.
+        #
+        # The pressure solve makes  div(new velocity) = divergence[cell]  - divergence[cell]
+        #                                            = 0.
+        # If we subtract a target T from divergence[cell] first, the new velocity ends up with
+        # div = T instead of 0, i.e. the cell has a net outflow T (T < 0: net inflow).
+        # Over one step that changes the cell's volume by T * dt (relative), so we pick
+        #   T = strength * excess / dt,   excess = count / ppc - 1   (> 0: too many)
+        # = "push out `strength` of the extra particles per step".
+        for cell in ti.grouped(self.state.divergence):
+            if self.state.cell_type[cell] == FLUID:
+                # interior: water on all sides. Fluid cells never sit on the tank edge (that
+                # layer is SOLID), so cell +- 1 is always inside the grid.
+                interior = True
+                for d in ti.static(range(self.dim)):
+                    e = ti.Vector.unit(self.dim, d, ti.i32)
+                    if (
+                        self.state.cell_type[cell + e] != FLUID
+                        or self.state.cell_type[cell - e] != FLUID
+                    ):
+                        interior = False
+                excess = self.particle_count[cell] / self.ppc - 1.0
+                # Interior cells: correct both ways (push apart AND pull together), otherwise
+                # random over-full cells keep pushing and the water grows forever.
+                # Surface cells are naturally part-empty: only ever push them apart.
+                if excess > 0 or interior:
+                    self.state.divergence[cell] -= self.density_strength * excess / dt
 
     def solve_pressure(self, state: FluidState, dt: float) -> None:
         """Solve the Poisson equation for ``pressure`` on FLUID cells (AIR: p = 0,
@@ -351,21 +405,33 @@ class FlipSolver:
 
     @ti.kernel
     def _advect_particles_kernel(self, dt: float):
+        # Move with the GRID velocity, not with v[I]. Only the grid velocity came out of the
+        # pressure solve, so only it is divergence-free (as much flows into a cell as out).
+        # v[I] is 95% FLIP: each particle's own history, so neighbours disagree a little and
+        # moving with it squeezes the water together step by step (= lost volume).
+        # v[I] is not touched here: it is what the particle carries into the next P2G.
         dx = self.state.dx
         lo = dx * 1.001                          # clipping coordinates for the 1^3 cube
         hi = (self.state.res - 1) * dx * 0.999   # change when the clipping box is different
         for I in range(self.state.num_particles):
-            x = self.state.x[I] + self.state.v[I] * dt
-            for d in ti.static(range(self.dim)):
-                if x[d] < lo:
-                    x[d] = lo
-                    if self.state.v[I][d] < 0:    # stop moving into the wall
-                        self.state.v[I][d] = 0.0
-                elif x[d] > hi:
-                    x[d] = hi
-                    if self.state.v[I][d] > 0:
-                        self.state.v[I][d] = 0.0
-            self.state.x[I] = x
+            x0 = self.state.x[I]
+            # RK2 (midpoint): half a step to see where the particle is heading, then the
+            # full step with the velocity found there. Follows curved flow better than
+            # one straight Euler step x0 + dt * u(x0).
+            mid = ti.math.clamp(x0 + 0.5 * dt * self._grid_velocity_at(x0), lo, hi)
+            # clamp: safety net only, the grid velocity is already 0 into the walls
+            self.state.x[I] = ti.math.clamp(x0 + dt * self._grid_velocity_at(mid), lo, hi)
+
+    @ti.func
+    def _grid_velocity_at(self, pos):
+        """Grid velocity at any position: per axis d, the (bi/tri)linear mix of the 2^dim
+        faces normal to d around ``pos`` (the same stencil and weights as G2P)."""
+        u = ti.Vector.zero(ti.f32, self.dim)
+        for d in ti.static(range(self.dim)):
+            base, diffs = self._face_stencil(pos, d)
+            for f in ti.static(ti.grouped(ti.ndrange(*([2] * self.dim)))):
+                u[d] += self._stencil_weight(diffs, f) * self.state.vel[d][base + f]
+        return u
 
     # --- Interpolation functions --------------------------------------------------------
 

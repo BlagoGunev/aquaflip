@@ -37,6 +37,11 @@ class SimConfig:
     """Solver steps per rendered/exported frame."""
     flip_ratio: float = 0.95
     """FLIP/PIC blend in grid-to-particle: 1.0 is pure FLIP, 0.0 is pure PIC."""
+    density_strength: float = 0.02
+    """Density correction: fraction of a cell's extra (or missing) particles the pressure
+    solve pushes out (or pulls in) per step. Keeps particles from bunching up, which would
+    make the water lose volume. 0 turns it off. The push ends up in the FLIP velocities too,
+    so too much (0.05 at res 64) makes still water churn; 0.01-0.02 keeps it calm."""
     gravity: float = -9.81
     """Acceleration along the vertical axis (axis 1, y up), in m/s^2."""
 
@@ -91,6 +96,7 @@ class SimConfig:
         check(self.dt > 0, "dt must be positive")
         check(self.substeps >= 1, "substeps must be at least 1")
         check(0.0 <= self.flip_ratio <= 1.0, "flip_ratio must be in [0, 1]")
+        check(0.0 <= self.density_strength <= 1.0, "density_strength must be in [0, 1]")
         check(self.frames >= 0, "frames must be >= 0")
         check(self.arch in ARCHS, f"arch must be one of {ARCHS}")
         check(self.scene in SCENES, f"scene must be one of {SCENES}")
@@ -130,6 +136,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dt", type=float, default=d.dt)
     p.add_argument("--substeps", type=int, default=d.substeps)
     p.add_argument("--flip-ratio", type=float, default=d.flip_ratio)
+    p.add_argument(
+        "--density-strength",
+        type=float,
+        default=d.density_strength,
+        help="0 = no density correction",
+    )
     p.add_argument("--gravity", type=float, default=d.gravity)
     p.add_argument("--jet-accel", type=float, default=d.jet_accel, help="0 = no filter jet")
     p.add_argument("--jet-max-speed", type=float, default=d.jet_max_speed)
