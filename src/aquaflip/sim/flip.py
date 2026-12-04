@@ -168,7 +168,7 @@ class FlipSolver:
             inside = dx <= pos[0] <= dx + self.jet_length # checks if the side of cell is in filter acceleration territory
             
             for k in ti.static(range(1, self.dim)):
-                centre = 0.5  # z axis
+                centre = centre = 1.0 - dx - self.jet_radius  # z axis (1-dx because wall is at 1 and first water at 1-dx)
                 if ti.static(k == 1):
                     centre = self.jet_height #y axis
                 if abs(pos[k] - centre) > self.jet_radius:

@@ -14,3 +14,6 @@ output/
 .pytest_cache/
 .ruff_cache/
 imgui.ini
+
+# macOS Finder metadata
+.DS_Store
