@@ -8,6 +8,7 @@ from aquaflip.config import SimConfig
 from aquaflip.export import Exporter, make_exporter
 from aquaflip.scenes import make_scene
 from aquaflip.sim import Solver, make_solver
+from aquaflip.sim.rigid_body import RigidBody
 from aquaflip.state import FluidState
 from aquaflip.viz import Visualizer, make_visualizer
 
@@ -34,6 +35,10 @@ class App:
         positions = make_scene(cfg)
         state = FluidState(cfg, num_particles=len(positions))
         state.set_particles(positions)
+        if cfg.body == "sphere":
+            start = [0.5] * cfg.dim  # middle of the tank on x (and z)
+            start[1] = cfg.body_height
+            state.body = RigidBody(cfg.dim, cfg.body_size, cfg.body_density, start, cfg.dx)
         return cls(
             cfg,
             state,

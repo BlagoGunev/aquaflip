@@ -64,6 +64,9 @@ class FlipSolver:
         self.apply_pressure_gradient(state, dt)
         self.grid_to_particles(state)
         self.advect_particles(state, dt)
+        if state.body is not None:
+            # move the body
+            state.body.step(dt, self.gravity)
 
     # --- Grid reset ---------------------------------------------------------------------
 

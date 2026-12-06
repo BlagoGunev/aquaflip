@@ -27,7 +27,12 @@ class NpzExporter:
         return self.dir / f"frame_{frame:05d}.npz"
 
     def write(self, state: FluidState, frame: int) -> None:
-        np.savez_compressed(self.path(frame), x=state.positions(), v=state.velocities())
+        arrays = {"x": state.positions(), "v": state.velocities()}
+        if state.body is not None:
+            # the ball: one position and one velocity per frame
+            arrays["body_pos"] = state.body.pos.to_numpy()
+            arrays["body_vel"] = state.body.vel.to_numpy()
+        np.savez_compressed(self.path(frame), **arrays)
 
     def close(self) -> None:
         pass
