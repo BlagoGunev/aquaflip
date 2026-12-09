@@ -56,6 +56,9 @@ class FluidState:
         self.divergence = ti.field(ti.f32, shape=self.grid_shape)
         self.cell_type = ti.field(ti.i32, shape=self.grid_shape)
 
+        # the dropped rigid body, set in App.from_config (None = no body)
+        self.body = None
+
     def set_particles(self, positions: np.ndarray, velocities: np.ndarray | None = None) -> None:
         positions = np.asarray(positions, dtype=np.float32)
         expected = (self.num_particles, self.dim)

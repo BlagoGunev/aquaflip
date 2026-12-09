@@ -16,6 +16,8 @@ from aquaflip.state import FluidState
 BACKGROUND = (0.07, 0.08, 0.10)
 WATER = (0.25, 0.55, 0.95)
 TANK = (0.75, 0.75, 0.75)
+BODY = (0.95, 0.55, 0.20)  # orange
+WATER_ALPHA = 0.03  # see-through 3D water when there's a ball: 0 = invisible, 1 = solid
 
 
 def _box_edges(dim: int) -> np.ndarray:
@@ -54,19 +56,36 @@ class TaichiVisualizer:
             self.camera.up(0.0, 1.0, 0.0)
             self.camera.fov(45)
 
+        # GGUI only draws lists of points, so the ball gets a one-entry list
+        self.body_points = None
+        if state.body is not None:
+            self.body_points = ti.Vector.field(cfg.dim, ti.f32, shape=1)
+            # GGUI takes transparency only as a 4th colour number per particle
+            self.water_rgba = ti.Vector.field(4, ti.f32, shape=state.num_particles)
+            self.water_rgba.fill(ti.Vector([*WATER, WATER_ALPHA]))
+
     def render(self, state: FluidState, frame: int) -> bool:
         if not self.window.running:
             return False
+        if self.body_points is not None:
+            self.body_points[0] = state.body.pos[None]  # copy the ball's position in
         if self.dim == 2:
             self.canvas.lines(self.tank_edges, width=0.004, color=TANK)
             self.canvas.circles(state.x, radius=self.radius, color=WATER)
+            if self.body_points is not None:
+                self.canvas.circles(self.body_points, radius=state.body.radius, color=BODY)
         else:
             self.camera.track_user_inputs(self.window, movement_speed=0.02, hold_key=ti.ui.RMB)
             self.scene.set_camera(self.camera)
             self.scene.ambient_light((0.4, 0.4, 0.4))
             self.scene.point_light(pos=(2.0, 3.0, 2.0), color=(1.0, 1.0, 1.0))
             self.scene.lines(self.tank_edges, width=2.0, color=TANK)
-            self.scene.particles(state.x, radius=self.radius, color=WATER)
+            if self.body_points is not None:
+                # ball first, so the see-through water drawn after it lets it show through
+                self.scene.particles(self.body_points, radius=state.body.radius, color=BODY)
+                self.scene.particles(state.x, radius=self.radius, per_vertex_color=self.water_rgba)
+            else:
+                self.scene.particles(state.x, radius=self.radius, color=WATER)
             self.canvas.scene(self.scene)
         self.window.show()
         return self.window.running

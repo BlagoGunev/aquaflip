@@ -8,6 +8,7 @@ from aquaflip.config import SimConfig
 from aquaflip.export import Exporter, make_exporter
 from aquaflip.scenes import make_scene
 from aquaflip.sim import Solver, make_solver
+from aquaflip.sim.rigid_body import RigidBody
 from aquaflip.state import FluidState
 from aquaflip.viz import Visualizer, make_visualizer
 
@@ -29,11 +30,21 @@ class App:
         self.frame = 0
 
     @classmethod
-    def from_config(cls, cfg: SimConfig) -> App:
-        """Build the app from a config. ``ti.init`` must have been called already."""
+    def from_config(cls, cfg: SimConfig, body: RigidBody | None = None) -> App:
+        """Build the app from a config. ``ti.init`` must have been called already. ``body``
+        replaces the body the config asks for (tests pass a ScriptedBody)."""
+        if body is None and cfg.body == "sphere":
+            start = [0.5] * cfg.dim  # middle of the tank on x (and z)
+            start[1] = cfg.body_height
+            body = RigidBody(cfg.dim, cfg.body_size, cfg.body_density, start, cfg.dx)
         positions = make_scene(cfg)
+        if body is not None:
+            # the body takes up that space: no water may start inside it (pushing it all out
+            # in the first step would cram it into an over-full shell around the body)
+            positions = positions[body.sdf_of_points(positions) > 0]
         state = FluidState(cfg, num_particles=len(positions))
         state.set_particles(positions)
+        state.body = body  # before make_solver: the kernels are compiled with or without it
         return cls(
             cfg,
             state,

@@ -18,6 +18,7 @@ SOLVERS = ("flip",)
 VISUALIZERS = ("ggui", "blender", "none")
 EXPORTERS = ("none", "npz")
 SCENES = ("dam_break", "aquarium")
+BODIES = ("none", "sphere")
 
 
 @dataclass
@@ -51,6 +52,12 @@ class SimConfig:
     jet_height: float = 0.4  # height of the jet centre, in tank units (0 = floor, 1 = top)
     jet_radius: float = 0.05  # half size of the jet box across the flow (y, and z in 3D)
     jet_length: float = 0.15  # how far from the left wall the push reaches, in tank units
+
+    # --- Rigid body -----------------------------------------------------------------------
+    body: str = "none"  # shape of the dropped body: none or sphere (box later)
+    body_size: float = 0.08  # radius of the sphere, in tank units
+    body_density: float = 2.0  # relative to water: 1 = like water, > 1 sinks, < 1 floats
+    body_height: float = 1.0  # where the body's centre starts (0 = floor, 1 = top)
 
     # --- Components ---------------------------------------------------------------------
     scene: str = "dam_break"
@@ -112,6 +119,16 @@ class SimConfig:
         check(0.0 < self.jet_height < 1.0, "jet_height must be inside the tank, in (0, 1)")
         check(self.jet_radius > 0, "jet_radius must be positive")
         check(self.jet_length > 0, "jet_length must be positive")
+        check(self.body in BODIES, f"body must be one of {BODIES}")
+        check(self.body_size > 0, "body_size must be positive")
+        check(self.body_density > 0, "body_density must be positive")
+        if self.body != "none":
+            # the whole body must start inside the tank, not in a wall
+            room = self.dx + self.body_size
+            check(
+                room < self.body_height,
+                "body_height must keep the whole body inside the tank",
+            )
 
     def taichi_arch(self):
         return getattr(ti, self.arch)
@@ -148,6 +165,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--jet-height", type=float, default=d.jet_height)
     p.add_argument("--jet-radius", type=float, default=d.jet_radius)
     p.add_argument("--jet-length", type=float, default=d.jet_length)
+    p.add_argument("--body", choices=BODIES, default=d.body, help="none = no body")
+    p.add_argument("--body-size", type=float, default=d.body_size, help="sphere radius")
+    p.add_argument("--body-density", type=float, default=d.body_density, help="1 = like water")
+    p.add_argument("--body-height", type=float, default=d.body_height)
     p.add_argument("--scene", choices=SCENES, default=d.scene)
     p.add_argument("--solver", choices=SOLVERS, default=d.solver)
     p.add_argument("--viz", dest="visualizer", choices=VISUALIZERS, default=d.visualizer)
