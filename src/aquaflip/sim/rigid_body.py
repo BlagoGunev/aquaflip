@@ -3,6 +3,7 @@
 
 import math
 
+import numpy as np
 import taichi as ti
 
 
@@ -37,6 +38,20 @@ class RigidBody:
     def sdf(self, p):
         # distance from p to the ball's surface: negative = inside, positive = outside
         return (p - self.pos[None]).norm() - self.radius
+
+    def sdf_of_points(self, points: np.ndarray) -> np.ndarray:
+        """sdf at every row of ``points`` (N, dim), from Python (App uses it to keep the
+        starting water out of the body)."""
+        points = np.ascontiguousarray(points, dtype=np.float32)
+        out = np.empty(len(points), dtype=np.float32)
+        self._sdf_of_points_kernel(points, out)
+        return out
+
+    @ti.kernel
+    def _sdf_of_points_kernel(self, points: ti.types.ndarray(), out: ti.types.ndarray()):
+        for i in range(points.shape[0]):
+            p = ti.Vector([points[i, k] for k in ti.static(range(self.dim))], ti.f32)
+            out[i] = self.sdf(p)
 
     @ti.func
     def velocity_at(self, p):

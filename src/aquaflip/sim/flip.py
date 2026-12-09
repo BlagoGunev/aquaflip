@@ -6,13 +6,15 @@ One step, in the order from the project plan (Zhu & Bridson 2005; Centeno & Pere
     particles_to_grid        P2G: splat particle velocities onto face velocities
     save_grid_velocities     keep a copy for the FLIP delta
     apply_forces             gravity (later: filter jet)
-    mark_cells               fluid / air / solid classification
-    enforce_boundaries       zero normal velocity at solid faces
+    mark_cells               fluid / air / solid (tank walls and the body) classification
+    enforce_boundaries       normal velocity at solid faces: 0 at walls, the body's at the body
     compute_divergence       + density correction (pushes over-full cells apart)
     solve_pressure           e.g. ti.linalg.MatrixFreeCG or MGPCG
     apply_pressure_gradient  make the face velocities divergence-free
     grid_to_particles        G2P: v_p = flip_ratio * FLIP + (1 - flip_ratio) * PIC
     advect_particles         move particles through the grid velocity field (RK2)
+    body.step                (with a body) move the body
+    push_particles_out_of_body  (with a body) water the body moved into goes to its surface
 
 Each stage is its own method so it can be developed and tested on its own. Stages that are
 not implemented yet are no-ops, so for now ``step`` leaves the particles unchanged.
@@ -47,6 +49,12 @@ class FlipSolver:
         self.ppc = float(cfg.ppc)  # particles per cell at the start = the "right" density
 
         self.state = state
+        # Is there a rigid body? Fixed here, like dim: kernels use it in ti.static, so without
+        # a body its code isn't even compiled and the kernels are the same as before.
+        self.has_body = state.body is not None
+        # how far outside the body's surface pushed-out particles are put (see
+        # push_particles_out_of_body): a hair's width, so the next step doesn't push them again
+        self.push_margin = 0.01 * cfg.dx
         # Jacobi writes new guesses here, so neighbours still read the old ones
         self.pressure_new = ti.field(ti.f32, shape=state.grid_shape)
         # particles in each cell, for the density correction
@@ -64,9 +72,12 @@ class FlipSolver:
         self.apply_pressure_gradient(state, dt)
         self.grid_to_particles(state)
         self.advect_particles(state, dt)
-        if state.body is not None:
-            # move the body
+        if self.has_body:
+            # move the body: after the pressure solve (part C reads the pressure force), at
+            # the end of the step, so the next mark_cells sees it in its new place
             state.body.step(dt, self.gravity)
+            # then make room for it there: water it moved into goes back to its surface
+            self.push_particles_out_of_body(state)
 
     # --- Grid reset ---------------------------------------------------------------------
 
@@ -194,8 +205,16 @@ class FlipSolver:
                 solid = True
         return solid
 
+    @ti.func
+    def in_body(self, I):
+        # a cell belongs to the body if its centre is inside it (sdf < 0)
+        inside = False
+        if ti.static(self.has_body):
+            inside = self.state.body.sdf((I + 0.5) * self.state.dx) < 0
+        return inside
+
     def mark_cells(self, state: FluidState) -> None:
-        """Set ``cell_type``: SOLID for tank walls and obstacles, FLUID for cells containing
+        """Set ``cell_type``: SOLID for tank walls and the body, FLUID for cells containing
         particles, AIR otherwise."""
         # step() calls this, the kernel does the work
         self._mark_cells_kernel()
@@ -203,9 +222,9 @@ class FlipSolver:
     # kernels cant take state as argument, so we use self.state
     @ti.kernel
     def _mark_cells_kernel(self):
-        # label every cell as wall or air
+        # label every cell as wall, body or air
         for cell in ti.grouped(self.state.cell_type):
-            if self.is_solid(cell):
+            if self.is_solid(cell) or self.in_body(cell):
                 self.state.cell_type[cell] = SOLID
             else:
                 self.state.cell_type[cell] = AIR
@@ -219,11 +238,12 @@ class FlipSolver:
                 self.state.cell_type[cell] = FLUID
 
     def enforce_boundaries(self, state: FluidState) -> None:
-        """Zero the normal velocity on faces adjacent to SOLID cells (free-slip walls)."""
+        """On faces adjacent to SOLID cells, set the normal velocity to the solid's: 0 at the
+        tank walls, the body's velocity at the body (free-slip: only the normal part)."""
         self._enforce_boundaries_kernel()
 
     @ti.kernel
-    def _enforce_boundaries_kernel(self):  # only for walls (and maybe rocks or whatever)
+    def _enforce_boundaries_kernel(self):
         for d in ti.static(range(self.dim)):
             for side in ti.grouped(self.state.vel[d]):
                 # the two cells this side sits between
@@ -237,8 +257,24 @@ class FlipSolver:
                     self.state.cell_type[prev_cell] == SOLID
                     or self.state.cell_type[next_cell] == SOLID
                 ):
-                    # side touches a wall
-                    self.state.vel[d][side] = 0.0
+                    # side touches a wall or the body
+                    v = 0.0  # walls don't move
+                    if ti.static(self.has_body):
+                        if not (self.is_solid(prev_cell) or self.is_solid(next_cell)):
+                            # no wall on either side, so the SOLID here is the body: water
+                            # can't go through it, it has to move along d as fast as the body
+                            # does at this point (this is how the body pushes the water)
+                            pos = self._face_position(side, d)
+                            v = self.state.body.velocity_at(pos)[d]
+                    self.state.vel[d][side] = v
+
+    @ti.func
+    def _face_position(self, side, d: ti.template()):
+        # where a face normal to d sits: on the cell boundary along d, at the cell centre
+        # along the other axes (same as in _apply_jet_kernel)
+        pos = (side + 0.5) * self.state.dx
+        pos[d] -= 0.5 * self.state.dx
+        return pos
 
     # --- Pressure projection ------------------------------------------------------------
 
@@ -370,7 +406,11 @@ class FlipSolver:
 
                 # hand crafted comments btw:)
 
-                new_p = (neighbour_sum - div * self.state.dx**2 / dt) / num_neighbours
+                new_p = 0.0
+                # a water cell boxed in by solids on all sides (body against a wall) has no
+                # equation for its pressure: keep 0 instead of dividing by 0 (NaN everywhere)
+                if num_neighbours > 0:
+                    new_p = (neighbour_sum - div * self.state.dx**2 / dt) / num_neighbours
                 self.pressure_new[cell] = new_p
             else:  # not fluid
                 self.pressure_new[cell] = 0  # boundary conditions on slide 29
@@ -403,7 +443,8 @@ class FlipSolver:
     # --- Particles ----------------------------------------------------------------------
 
     def advect_particles(self, state: FluidState, dt: float) -> None:
-        """Move particles through the grid velocity (RK2), then push them out of solids."""
+        """Move particles through the grid velocity (RK2), keeping them inside the tank. Out of
+        the body they are pushed at the end of the step (push_particles_out_of_body)."""
         self._advect_particles_kernel(dt)
 
     @ti.kernel
@@ -413,17 +454,58 @@ class FlipSolver:
         # v[I] is 95% FLIP: each particle's own history, so neighbours disagree a little and
         # moving with it squeezes the water together step by step (= lost volume).
         # v[I] is not touched here: it is what the particle carries into the next P2G.
-        dx = self.state.dx
-        lo = dx * 1.001                          # clipping coordinates for the 1^3 cube
-        hi = (self.state.res - 1) * dx * 0.999   # change when the clipping box is different
         for I in range(self.state.num_particles):
             x0 = self.state.x[I]
             # RK2 (midpoint): half a step to see where the particle is heading, then the
             # full step with the velocity found there. Follows curved flow better than
             # one straight Euler step x0 + dt * u(x0).
-            mid = ti.math.clamp(x0 + 0.5 * dt * self._grid_velocity_at(x0), lo, hi)
+            mid = self._clamp_to_tank(x0 + 0.5 * dt * self._grid_velocity_at(x0))
             # clamp: safety net only, the grid velocity is already 0 into the walls
-            self.state.x[I] = ti.math.clamp(x0 + dt * self._grid_velocity_at(mid), lo, hi)
+            self.state.x[I] = self._clamp_to_tank(x0 + dt * self._grid_velocity_at(mid))
+
+    @ti.func
+    def _clamp_to_tank(self, pos):
+        dx = self.state.dx
+        lo = dx * 1.001  # clipping coordinates for the 1^3 cube
+        hi = (self.state.res - 1) * dx * 0.999  # change when the clipping box is different
+        return ti.math.clamp(pos, lo, hi)
+
+    def push_particles_out_of_body(self, state: FluidState) -> None:
+        """Move particles inside the body (sdf < 0) straight out to its surface, along the
+        sdf gradient (the direction in which the distance grows fastest)."""
+        self._push_out_of_body_kernel()
+
+    @ti.kernel
+    def _push_out_of_body_kernel(self):
+        # The grid already keeps the water out of the body (its faces move with the body), but
+        # only up to interpolation and time-step errors, and the body moves after the water.
+        # Like the tank clamp, this is the safety net that guarantees no water is inside.
+        # x changes, v doesn't: if v still points into the body, the next step's
+        # enforce_boundaries overrides that on the body's faces and G2P corrects v.
+        for I in range(self.state.num_particles):
+            x = self.state.x[I]
+            phi = self.state.body.sdf(x)  # < 0: inside, -phi = how deep
+            if phi < self.push_margin:
+                # one step of length (margin - phi) along the normal lands on the surface
+                # (+ margin), exactly for a sphere or a box, whose sdf is the true distance
+                x += (self.push_margin - phi) * self._body_normal(x)
+                # tank clamp last: a particle outside the grid would break P2G
+                self.state.x[I] = self._clamp_to_tank(x)
+
+    @ti.func
+    def _body_normal(self, p):
+        # gradient of the sdf by central differences: works for any shape that has an sdf
+        # (the box later), not just the sphere
+        h = 0.1 * self.state.dx
+        grad = ti.Vector.zero(ti.f32, self.dim)
+        for d in ti.static(range(self.dim)):
+            e = h * ti.Vector.unit(self.dim, d, ti.f32)
+            grad[d] = self.state.body.sdf(p + e) - self.state.body.sdf(p - e)
+        n = ti.Vector.unit(self.dim, 1, ti.f32)  # exactly at the centre: no direction, go up
+        length = grad.norm()
+        if length > 1e-9:
+            n = grad / length
+        return n
 
     @ti.func
     def _grid_velocity_at(self, pos):
