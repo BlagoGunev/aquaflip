@@ -34,8 +34,12 @@ class App:
         """Build the app from a config. ``ti.init`` must have been called already. ``body``
         replaces the body the config asks for (tests pass a ScriptedBody)."""
         if body is None and cfg.body == "sphere":
-            start = [0.5] * cfg.dim  # middle of the tank on x (and z)
-            start[1] = cfg.body_height
+                        # drop the ball into the jet's stream
+            start = [0.5] * cfg.dim
+            start[0] = 0.35  # x: just past the jet's push box
+            start[1] = cfg.body_height  # drop height
+            if cfg.dim == 3:
+                start[2] = 0.88  # z: against the z = 1 glass, where the jet's stream runs
             body = RigidBody(cfg.dim, cfg.body_size, cfg.body_density, start, cfg.dx)
         positions = make_scene(cfg)
         if body is not None:
