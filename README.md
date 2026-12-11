@@ -29,6 +29,8 @@ uv run aquaflip --help                               # all options
 
 All options are fixed at startup; 2D/3D cannot change during a run.
 
+**Blender (4.2+):** install `scripts/aquaflip_blender_addon.py` once (Edit > Preferences > Add-ons > ⌄ > Install from Disk), then File > Import > AquaFLIP particles and pick any `frame_XXXXX.ply` of a run. View it in Rendered mode (Z > Rendered). After the add-on changes, install it again (Blender keeps its own copy).
+
 ## Layout
 
 | Path | Role |
