@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 from aquaflip.config import SimConfig
@@ -59,7 +60,22 @@ class App:
 
     def step_frame(self) -> None:
         for _ in range(self.cfg.substeps):
-            self.solver.step(self.state, self.cfg.dt)
+            for dt in self.split_step(self.cfg.dt):
+                self.solver.step(self.state, dt)
+
+    def split_step(self, dt: float) -> list[float]:
+        """Split ``dt`` into equal steps no longer than ``solver.max_body_dt`` so a
+        fast body moves at most ``cfg.body_max_cells_per_step`` cells per step. Without a
+        body (or a slow one) this is just ``[dt]``.
+
+        The limit is taken once, from the body's speed and force at the start: the pieces
+        are equal, not re-checked after each one (within one dt the speed barely changes,
+        and the next call adapts again)."""
+        limit = self.solver.max_body_dt(self.state)
+        if dt <= limit:  # also the inf case: no body, or at rest with no force
+            return [dt]
+        n = math.ceil(dt / limit)
+        return [dt / n] * n
 
     def run(self) -> int:
         """Run until the window closes or ``cfg.frames`` frames are done. Returns frames run."""

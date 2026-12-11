@@ -1,4 +1,4 @@
-"""Part B, one-way coupling: the body pushes the water (the water doesn't push back yet).
+"""One-way coupling: the body pushes the water (ScriptedBody, so the water can't push back).
 
 Three pieces, each tested on its own, then the milestone: a ball on a scripted path through
 still water keeps the volume.

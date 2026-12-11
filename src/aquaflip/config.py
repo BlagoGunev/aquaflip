@@ -58,6 +58,8 @@ class SimConfig:
     body_size: float = 0.08  # radius of the sphere, in tank units
     body_density: float = 2.0  # relative to water: 1 = like water, > 1 sinks, < 1 floats
     body_height: float = 1.0  # where the body's centre starts (0 = floor, 1 = top)
+    body_force_smoothing: float = 0.0  # 0 = raw pressure force, closer to 1 = smoother
+    body_max_cells_per_step: float = 1.0  # steps are split so the body moves at most this
 
     # --- Components ---------------------------------------------------------------------
     scene: str = "dam_break"
@@ -122,6 +124,8 @@ class SimConfig:
         check(self.body in BODIES, f"body must be one of {BODIES}")
         check(self.body_size > 0, "body_size must be positive")
         check(self.body_density > 0, "body_density must be positive")
+        check(0.0 <= self.body_force_smoothing < 1.0, "body_force_smoothing must be in [0, 1)")
+        check(self.body_max_cells_per_step > 0, "body_max_cells_per_step must be positive")
         if self.body != "none":
             # the whole body must start inside the tank, not in a wall
             room = self.dx + self.body_size
@@ -169,6 +173,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--body-size", type=float, default=d.body_size, help="sphere radius")
     p.add_argument("--body-density", type=float, default=d.body_density, help="1 = like water")
     p.add_argument("--body-height", type=float, default=d.body_height)
+    p.add_argument("--body-force-smoothing", type=float, default=d.body_force_smoothing)
+    p.add_argument("--body-max-cells-per-step", type=float, default=d.body_max_cells_per_step)
     p.add_argument("--scene", choices=SCENES, default=d.scene)
     p.add_argument("--solver", choices=SOLVERS, default=d.solver)
     p.add_argument("--viz", dest="visualizer", choices=VISUALIZERS, default=d.visualizer)

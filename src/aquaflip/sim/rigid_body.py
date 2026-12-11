@@ -1,5 +1,5 @@
 
-# The coupling with the water (part B and C) happens in the solver
+# The coupling with the water happens in the solver
 
 import math
 
@@ -31,7 +31,7 @@ class RigidBody:
         self.vel = ti.Vector.field(dim, ti.f32, shape=())
         self.pos[None] = start
 
-        # force from the water: part C fills this in, until then it stays 0
+        # force from the water, set by the solver (compute_body_force)
         self.force = ti.Vector.field(dim, ti.f32, shape=())
 
     @ti.func

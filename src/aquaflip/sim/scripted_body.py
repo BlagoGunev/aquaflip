@@ -1,4 +1,4 @@
-"""A body that follows a fixed path instead of physics, for testing one-way coupling (part B).
+"""A body that follows a fixed path instead of physics, for testing one-way coupling.
 
 Forces and gravity are ignored, so the water can't change the body's motion: whatever happens
 to the water comes from the body pushing it. Same interface as RigidBody (sdf, velocity_at,

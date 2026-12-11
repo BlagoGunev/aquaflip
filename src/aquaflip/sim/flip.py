@@ -11,7 +11,8 @@ One step, in the order from the project plan (Zhu & Bridson 2005; Centeno & Pere
     compute_divergence       + density correction (pushes over-full cells apart)
     solve_pressure           e.g. ti.linalg.MatrixFreeCG or MGPCG
     apply_pressure_gradient  make the face velocities divergence-free
-    grid_to_particles        G2P: v_p = flip_ratio * FLIP + (1 - flip_ratio) * PIC
+    compute_body_force       (with a body) pressure on the body's faces -> body.force
+    grid_to_particles       G2P: v_p = flip_ratio * FLIP + (1 - flip_ratio) * PIC
     advect_particles         move particles through the grid velocity field (RK2)
     body.step                (with a body) move the body
     push_particles_out_of_body  (with a body) water the body moved into goes to its surface
@@ -24,6 +25,8 @@ never write separate 2D and 3D versions.
 """
 
 # from __future__ import annotations
+
+import math
 
 import taichi as ti
 
@@ -55,6 +58,18 @@ class FlipSolver:
         # how far outside the body's surface pushed-out particles are put (see
         # push_particles_out_of_body): a hair's width, so the next step doesn't push them again
         self.push_margin = 0.01 * cfg.dx
+        # see compute_body_force and max_body_dt
+        self.body_force_smoothing = cfg.body_force_smoothing
+        self.body_max_cells_per_step = cfg.body_max_cells_per_step
+        # cells per axis of the box _pressure_force_kernel searches for body cells: the ball's
+        # diameter in cells, +1 because a diameter can touch one more cell than it covers,
+        # +2 for a cell of margin on each side (float rounding at the ball's edge)
+        self.body_box = 1
+        if self.has_body:
+            self.body_box = math.ceil(2.0 * state.body.radius * state.inv_dx) + 3
+        # last step's (smoothed) force on the body, kept by _pressure_force_kernel before it
+        # resets body.force; smooth_body_force mixes it with the new one
+        self.body_force_old = ti.Vector.field(self.dim, ti.f32, shape=())
         # Jacobi writes new guesses here, so neighbours still read the old ones
         self.pressure_new = ti.field(ti.f32, shape=state.grid_shape)
         # particles in each cell, for the density correction
@@ -70,10 +85,14 @@ class FlipSolver:
         self.compute_divergence(state, dt)
         self.solve_pressure(state, dt)
         self.apply_pressure_gradient(state, dt)
+        if self.has_body:
+            # the water pushes back: reads the pressure that was just solved, before
+            # body.step uses body.force
+            self.compute_body_force(state)
         self.grid_to_particles(state)
         self.advect_particles(state, dt)
         if self.has_body:
-            # move the body: after the pressure solve (part C reads the pressure force), at
+            # move the body: after the pressure solve (compute_body_force reads it), at
             # the end of the step, so the next mark_cells sees it in its new place
             state.body.step(dt, self.gravity)
             # then make room for it there: water it moved into goes back to its surface
@@ -439,6 +458,128 @@ class FlipSolver:
                             ) / self.state.dx
                             # u_new = u_old - dt * nabla p
                             self.state.vel[d][side] -= dt * gradient_p
+
+    # --- Fluid -> body (two-way coupling) ----------------------------------------------
+
+    def compute_body_force(self, state: FluidState) -> None:
+        """Set ``state.body.force`` to the force the water's pressure puts on the body.
+
+        Sum the pressure over the faces between a body cell and a FLUID cell, then smooth
+        it over a few steps. Gravity is not part of it: RigidBody.step adds that itself."""
+        self._pressure_force_kernel()
+        self.smooth_body_force(state)
+
+    @ti.kernel
+    def _pressure_force_kernel(self):
+        """Write the summed pressure force into ``self.state.body.force[None]``.
+
+        Body cells: ``in_body(I)``, the same cells mark_cells made SOLID this step.
+        Per axis d, for each face between a body cell and a FLUID cell, with face area
+        ``dx^(dim-1)``: water on the + side pushes the body in -d (``F[d] -= p * area``),
+        water on the - side pushes it in +d. Units: p is pressure / water density and
+        ``body.mass`` is relative density * volume, so F / mass is in m/s^2.
+        Reset the force first, it holds last step's value."""
+        body = self.state.body
+        res = self.state.res
+        area = self.state.dx ** (self.dim - 1)  # face length in 2D, face area in 3D
+
+        # serial part (before the loop): runs once per launch
+        # keep last step's force for smooth_body_force, then start this step's sum at 0
+        self.body_force_old[None] = body.force[None]
+        body.force[None] = ti.Vector.zero(ti.f32, self.dim)
+        # lowest cell of the search box: the cell holding the ball's lowest point, minus one
+        # for margin. Only the start moves with the ball, the box size is a constant.
+        lo = ti.floor((body.pos[None] - body.radius) * self.state.inv_dx, ti.i32) - 1
+
+        # parallel part: one thread per cell of the box (body_box^dim cells, not res^dim)
+        for offset in ti.grouped(ti.ndrange(*([self.body_box] * self.dim))):
+            cell = lo + offset
+            inside_grid = True
+            for d in ti.static(range(self.dim)):
+                if cell[d] < 0 or cell[d] >= res:
+                    inside_grid = False
+            # a body cell is never a wall cell, so cell +- 1 below is always inside the grid
+            if inside_grid and self.in_body(cell) and not self.is_solid(cell):
+                force = ti.Vector.zero(ti.f32, self.dim)
+                for d in ti.static(range(self.dim)):
+                    step = ti.Vector.unit(self.dim, d, ti.i32)
+                    # water on the + side pushes the body towards -d
+                    force[d] -= self._face_pressure(cell, step) * area
+                    # water on the - side pushes the body towards +d
+                    force[d] += self._face_pressure(cell, -step) * area
+                # many threads add to the same vector: Taichi makes += on a field atomic
+                body.force[None] += force
+
+    @ti.func
+    def _face_pressure(self, cell, step):
+        """Pressure on the face between body cell ``cell`` and its neighbour ``cell + step``,
+        0 if that neighbour isn't water.
+
+        The body cell has no pressure of its own (the solver leaves it at 0 and never reads
+        it), so extrapolate outward from the two water cells in line with the face: ``near``
+        (centre 1/2 cell from the face) and ``far`` (3/2 cells). On a straight line through
+        both: p_face = p_near + (p_near - p_far) / 2. Exact for still water, where p is
+        linear in depth. If ``far`` isn't water (wall, body, or air, whose p = 0 is only the
+        surface condition), fall back to p_near."""
+        p = 0.0
+        near = cell + step
+        if self.state.cell_type[near] == FLUID:
+            p = self.state.pressure[near]
+            # near is water, so not a wall cell: far is at most the wall layer, inside the grid
+            far = near + step
+            if self.state.cell_type[far] == FLUID:
+                p = 1.5 * p - 0.5 * self.state.pressure[far]
+        return p
+
+    def smooth_body_force(self, state: FluidState) -> None:
+        """Damp the noise in ``state.body.force`` (unconverged Jacobi + density correction).
+
+        ``self.body_force_smoothing`` in [0, 1): 0 = use this step's force as is, closer to 1
+        = more of the previous steps' force is kept.
+
+        force = s * old + (1 - s) * new, with old = last step's *smoothed* force. Applied
+        every step, that is an exponential moving average: a step's raw force still counts
+        with weight (1 - s) * s^k after k more steps, so the noise is averaged over about
+        1 / (1 - s) steps (s = 0.8: ~5 steps = 0.025 s at dt 0.005). A steady force comes out
+        unchanged, it only lags behind changes by about as long."""
+        if self.body_force_smoothing > 0.0:
+            self._smooth_body_force_kernel()
+
+    @ti.kernel
+    def _smooth_body_force_kernel(self):
+        s = self.body_force_smoothing
+        new = self.state.body.force[None]
+        self.state.body.force[None] = s * self.body_force_old[None] + (1.0 - s) * new
+
+    def max_body_dt(self, state: FluidState) -> float:
+        """Largest time step for which the body moves at most ``body_max_cells_per_step``
+        cells. ``inf`` without a body or while it is at rest with no force on it.
+        App.step_frame splits its steps so none is longer than this.
+
+        RigidBody.step is semi-implicit Euler: v' = v + a dt, then x' = x + v' dt, so one
+        step moves the body by v dt + a dt^2. Keeping that within the allowed distance
+        L = max_cells * dx means |v| dt + |a| dt^2 <= L, a quadratic in dt:
+
+            dt = (-|v| + sqrt(|v|^2 + 4 |a| L)) / (2 |a|)
+
+        At rest that is sqrt(L * mass / |F|); with no force it is L / |v|.
+        a = (pressure force + gravity) / mass. The pressure force is last step's (body.force
+        still holds it when this runs, before the step)."""
+        if not self.has_body:
+            return math.inf
+        body = state.body
+        allowed = self.body_max_cells_per_step * state.dx  # L
+        speed = float(body.vel[None].norm())
+        force = body.force[None].to_numpy()
+        force[1] += body.mass * self.gravity  # same total force as RigidBody.step uses
+        accel = float((force**2).sum() ** 0.5) / body.mass
+        if accel > 0.0:
+            # the stable form of the root above: same value, no cancellation when |v| is
+            # large (-|v| + sqrt(...) would subtract two almost equal numbers)
+            return 2.0 * allowed / (speed + math.sqrt(speed**2 + 4.0 * accel * allowed))
+        if speed > 0.0:
+            return allowed / speed
+        return math.inf
 
     # --- Particles ----------------------------------------------------------------------
 
