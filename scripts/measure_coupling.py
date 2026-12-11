@@ -1,4 +1,4 @@
-"""Measure the one-way coupling (part B): a ball on a fixed path pushes the water, headless.
+"""Measure the one-way coupling: a ball on a fixed path pushes the water, headless.
 
     uv run python scripts/measure_coupling.py <dim> <path> <seconds> [gui] [option=value ...]
 
