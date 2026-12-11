@@ -37,7 +37,7 @@ All options are fixed at startup; 2D/3D cannot change during a run.
 | `app.py` | `App`: owns state + components, runs the main loop |
 | `state.py` | `FluidState`: particle fields and the staggered MAC grid, sized by `dim` |
 | `scenes.py` | initial conditions (`dam_break`) |
-| `sim/flip.py` | `FlipSolver`: one method per FLIP stage (P2G, forces, pressure, G2P, advect); the body is SOLID and pushes the water (`docs/solid_to_fluid.md`), the water's pressure pushes it back (`docs/fluid_to_solid.pdf`) |
+| `sim/flip.py` | `FlipSolver`: one method per FLIP stage (P2G, forces, pressure, G2P, advect); the body is SOLID and pushes the water (`docs/solid_to_fluid.md`), the water's pressure pushes it back |
 | `sim/rigid_body.py` | `RigidBody`: the dropped ball (`sdf`, `velocity_at`, integrator, wall bounce) |
 | `sim/scripted_body.py` | `ScriptedBody`: a body on a fixed path, for testing the coupling without physics |
 | `viz/` | `TaichiVisualizer` (GGUI), `BlenderVisualizer` (per-frame PLY in `<output-dir>/blender/`), `NullVisualizer` |
