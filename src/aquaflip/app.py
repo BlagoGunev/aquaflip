@@ -35,7 +35,7 @@ class App:
         """Build the app from a config. ``ti.init`` must have been called already. ``body``
         replaces the body the config asks for (tests pass a ScriptedBody)."""
         if body is None and cfg.body == "sphere":
-                        # drop the ball into the jet's stream
+            # drop the ball into the jet's stream
             start = [0.5] * cfg.dim
             start[0] = 0.35  # x: just past the jet's push box
             start[1] = cfg.body_height  # drop height

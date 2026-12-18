@@ -1,4 +1,3 @@
-
 # The coupling with the water happens in the solver
 
 import math
@@ -69,7 +68,9 @@ class RigidBody:
         F[1] += self.mass * gravity
         # symplectic Euler (lecture 8 p.43): new velocity first, then move with it
         self.vel[None] += dt * F / self.mass
-        self.pos[None] += dt * self.vel[None] # use new velocity already, makes it symplectic instead of explicit
+        self.pos[None] += (
+            dt * self.vel[None]
+        )  # use new velocity already, makes it symplectic instead of explicit
 
         # bounce off the tank walls, move first, then fix the velocity)
         pos = self.pos[None]

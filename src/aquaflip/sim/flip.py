@@ -118,7 +118,7 @@ class FlipSolver:
         d, accumulating into ``vel[d]`` and ``weight[d]``, then divide by the weights."""
         # for each particle, find the nearby faces
         # add vel * w to each face, where vel = velocity of particle, w = delta_x / dx
-        # add w to each weight factor 
+        # add w to each weight factor
         # for each face factor, ff = ff / wf, where ff = face factor (vel[d]), wf = weight factor (weight[d])
         self._particles_to_grid_kernel()
 
@@ -155,30 +155,28 @@ class FlipSolver:
     @ti.kernel
     def _grid_to_particles_kernel(self):
         for I in range(self.state.num_particles):
-            self.state.v[I] = (
-                self.flip_ratio * (self.state.v[I] + self._flip_velocity_interp(I)) +
-                (1 - self.flip_ratio) * self._pic_velocity_interp(I)
-            )
+            self.state.v[I] = self.flip_ratio * (
+                self.state.v[I] + self._flip_velocity_interp(I)
+            ) + (1 - self.flip_ratio) * self._pic_velocity_interp(I)
 
     # --- Forces and boundaries ----------------------------------------------------------
 
     def apply_forces(self, state: FluidState, dt: float) -> None:
         """Add gravity (dt * g) to the vertical face velocities. The filter jet goes here later."""
         self._apply_gravity_kernel(dt)
-        if self.jet_accel > 0:  # jet off by default -> dam_break stays 
+        if self.jet_accel > 0:  # jet off by default -> dam_break stays
             self._apply_jet_kernel(dt)
-
 
     @ti.kernel
     def _apply_gravity_kernel(self, dt: float):
         for I in ti.grouped(self.state.vel[1]):
             self.state.vel[1][I] += dt * self.gravity
-    
+
     @ti.kernel
-    def _apply_jet_kernel(self, dt:float):
+    def _apply_jet_kernel(self, dt: float):
         # filter jet: push water in +x inside a small box next to the left wall
         dx = self.state.dx
-        for I in ti.grouped(self.state.vel[0]): #loop over all x-faces
+        for I in ti.grouped(self.state.vel[0]):  # loop over all x-faces
             # where this x-face sits in the tank: on the cell boundary along x,
             # at the cell centre along the other axes
             #
@@ -198,12 +196,16 @@ class FlipSolver:
             pos = (I + 0.5) * dx
             pos[0] -= 0.5 * dx
 
-            inside = dx <= pos[0] <= dx + self.jet_length # checks if the side of cell is in filter acceleration territory
-            
+            inside = (
+                dx <= pos[0] <= dx + self.jet_length
+            )  # checks if the side of cell is in filter acceleration territory
+
             for k in ti.static(range(1, self.dim)):
-                centre = centre = 1.0 - dx - self.jet_radius  # z axis (1-dx because wall is at 1 and first water at 1-dx)
+                centre = centre = (
+                    1.0 - dx - self.jet_radius
+                )  # z axis (1-dx because wall is at 1 and first water at 1-dx)
                 if ti.static(k == 1):
-                    centre = self.jet_height #y axis
+                    centre = self.jet_height  # y axis
                 if abs(pos[k] - centre) > self.jet_radius:
                     inside = False
 
@@ -212,8 +214,7 @@ class FlipSolver:
                 # same as gravity (v += dt * a), but capped so jet cant speed up forever
                 self.state.vel[0][I] = ti.min(
                     self.state.vel[0][I] + dt * self.jet_accel, self.jet_max_speed
-                )             
-            
+                )
 
     @ti.func
     def is_solid(self, I):

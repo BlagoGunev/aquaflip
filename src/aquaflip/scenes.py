@@ -40,6 +40,7 @@ def dam_break(cfg: SimConfig) -> np.ndarray:
         return seed_box(cfg, lo=(0.0, 0.0), hi=(0.4, 0.7))
     return seed_box(cfg, lo=(0.0, 0.0, 0.0), hi=(0.4, 0.7, 1.0))
 
+
 def aquarium(cfg: SimConfig) -> np.ndarray:
     """tank filled evenly with still water up to 70 % of its height (for the filter jet)"""
     hi = (1.0, 0.7, 1.0)[: cfg.dim]
