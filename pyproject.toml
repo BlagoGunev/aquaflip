@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "Hybrid FLIP/PIC fluid simulation of an aquarium, accelerated with Taichi"
 readme = "README.md"
 authors = [
-    { name = "Blago Gunev", email = "38541383+BlagoGunev@users.noreply.github.com" }
+    { name = "Blago Gunev", email = "38541383+BlagoGunev@users.noreply.github.com" },
+    { name = "Valentin Graf" },
+    { name = "Nikola Petrovic", email = "teslicunited1@gmail.com" },
 ]
 requires-python = ">=3.12,<3.13"
 dependencies = [

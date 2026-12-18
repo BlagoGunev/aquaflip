@@ -104,4 +104,5 @@ uv run ruff check . && uv run ruff format --check .
 
 ---
 
-Course project for Physically-Based Simulation, HS 2026.
+By Nikola Petrovic, Blago Gunev and Valentin Graf. Course project for Physically-Based
+Simulation, HS 2026.
